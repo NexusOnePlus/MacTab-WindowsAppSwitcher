@@ -101,6 +101,11 @@ enum : UINT {
     // Control and an arrow. Left to the shell, the switch happens and the window
     // being dragged stays behind on the desktop it came from.
     WM_MACTAB_CARRY = WM_APP + 18,
+
+    // The standalone cycle shortcut fired: switch to the next window of the
+    // app in front, with no panel. Posted once per key press, so holding the
+    // chord walks the app's windows the way macOS does.
+    WM_MACTAB_CYCLE = WM_APP + 19,
 };
 
 // Which key opens Mission Control.
@@ -136,6 +141,15 @@ struct Options {
     // Which chord opens Mission Control. None leaves Windows' Task View and
     // Aero Snap exactly as they were.
     Gesture missionGesture = Gesture::WinTab;
+
+    // Scan code of the standalone "cycle this app's windows" key, with Alt. 0
+    // disables the shortcut. Parsed from CycleWindowsKey by
+    // config::ParseCycleKey, so the value already names a physical key.
+    DWORD cycleScanCode = 0x29;   // the key above Tab
+
+    // True shows the app's windows with previews (the panel); false switches
+    // on the key press and draws nothing.
+    bool cyclePanel = true;
 };
 
 // Spawns the hook thread and installs the hook. Blocks until the hook is
@@ -162,6 +176,12 @@ bool IsRunning();
 // read is not possible and the worst a stale one can do is let one keystroke
 // through to Task View, which is exactly what turning it off asks for anyway.
 void SetMissionGesture(Gesture gesture);
+
+// Re-apply the standalone cycle shortcut without restarting the hook.
+//
+// Same reasoning as SetTiming: a DWORD and a bool cannot tear, and the worst a
+// stale read can do is give one key press the shortcut the user just replaced.
+void SetCycleKey(DWORD scanCode, bool panel);
 
 // Re-apply the two timing options without restarting the hook.
 //

@@ -13,6 +13,15 @@
 
 namespace mactab::config {
 
+// Parse a "modifier+key" shortcut into the scan code of the key itself.
+//
+// The modifier half is not returned: every shortcut this parses is an Alt
+// chord, because the switcher only runs while Alt is held (see hotkey.cpp),
+// and a value without "alt" in it is refused rather than silently changed.
+// Returns false for an empty or unrecognised value, which callers read as
+// "leave the shortcut disabled".
+bool ParseCycleKey(const std::wstring& value, DWORD& scanCodeOut);
+
 // Which display the panel opens on.
 enum class PanelDisplay {
     ActiveWindow,   // the monitor holding the foreground window (default)
@@ -29,6 +38,21 @@ struct Settings {
     // French/Arabic layouts where AltGr is Ctrl+RightAlt and is used constantly
     // for @ # { } [ ].
     bool leftAltOnly = true;
+
+    // Standalone shortcut that cycles the windows of the application in front:
+    // Alt plus the key above Tab by default, the same positional key the
+    // in-gesture shortcut uses.
+    //
+    // Read through ParseCycleKey, so the value names the key by POSITION
+    // ("oem3", "oem5", or "scan:41") rather than by the character it types.
+    // Characters move between layouts; positions do not, and the key above Tab
+    // is | on a Latin American keyboard, superscript-two on AZERTY and ` on a
+    // US one. Empty, or "none", turns the shortcut off.
+    std::wstring cycleWindowsKey = L"alt+oem3";
+
+    // "panel" shows the app's windows with previews and switches on release of
+    // Alt; "fast" switches on the key press with nothing drawn at all.
+    std::wstring cycleWindowsMode = L"panel";
 
     // Logical tile size at 96 DPI.
     int tileSize = 128;

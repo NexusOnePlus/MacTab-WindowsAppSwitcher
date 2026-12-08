@@ -20,8 +20,9 @@ constexpr UINT TM_END_QUIET = WM_USER + 4;
 
 enum class State {
     Idle,     // no gesture in flight
-    Armed,    // Tab seen, reveal timer running, panel still hidden
+    Armed,    // cycle key seen, reveal timer running, panel still hidden
     Panel,    // reveal delay elapsed, panel is up
+    Fast,     // standalone cycle with no panel: switch on each press
 };
 
 // --- Shared between the UI thread and the hook thread -----------------------
@@ -249,6 +250,30 @@ LRESULT CALLBACK LowLevelKeyboardProc(int code, WPARAM wParam, LPARAM lParam) {
             g_revealTimer = ::SetTimer(nullptr, 0, g_options.revealDelayMs, nullptr);
             return 1;
         }
+
+        // Standalone: the cycle key with Alt held, no Tab first.
+        //
+        // Same physical-key test as the in-gesture case below, and the same
+        // Alt guards, because this is the same chord minus the Tab that used to
+        // be the only way in. In panel mode it starts the ordinary gesture and
+        // lets the reveal timer put the windows up; in fast mode it posts the
+        // switch and stays in Fast until Alt comes up.
+        if (g_options.cycleScanCode && key->scanCode == g_options.cycleScanCode &&
+            SwitcherAltHeld() && !KeyDown(VK_CONTROL)) {
+            g_gestureAltVk = static_cast<WORD>(KeyDown(VK_LMENU) ? VK_LMENU : VK_RMENU);
+            ::InterlockedExchange(&g_sharedAltVk, g_gestureAltVk);
+
+            if (g_options.cyclePanel) {
+                g_state = State::Armed;
+                PostToUi(WM_MACTAB_BEGIN, 2u);   // bit 1: one app's windows
+                g_revealTimer = ::SetTimer(nullptr, 0, g_options.revealDelayMs, nullptr);
+            } else {
+                g_state = State::Fast;
+                PostToUi(WM_MACTAB_CYCLE);
+            }
+            return 1;
+        }
+
         return ::CallNextHookEx(nullptr, code, wParam, lParam);
     }
 
@@ -290,11 +315,35 @@ LRESULT CALLBACK LowLevelKeyboardProc(int code, WPARAM wParam, LPARAM lParam) {
         // matching key-up. Symmetry matters, releasing VK_MENU when the user
         // held VK_LMENU can leave the async state inconsistent.
         g_gestureAltVk = static_cast<WORD>(vk);
-        EndGesture(WM_MACTAB_COMMIT);
+
+        // Fast mode has already performed every switch it was going to: the
+        // release must only repair the modifier state, not commit a panel that
+        // was never shown.
+        const UINT ending = (g_state == State::Fast) ? WM_MACTAB_CANCEL
+                                                     : WM_MACTAB_COMMIT;
+        EndGesture(ending);
         return 1;   // swallow the real Alt-up; a replacement is injected instead
     }
 
     if (down) {
+        // Fast mode is one chord and one purpose: every press walks one more
+        // window of the app that was in front when it started. Escape still
+        // cancels, modifiers still flow, and nothing else is allowed through.
+        if (g_state == State::Fast) {
+            if (key->scanCode == g_options.cycleScanCode) {
+                PostToUi(WM_MACTAB_CYCLE);
+                return 1;
+            }
+            if (vk == VK_ESCAPE) {
+                EndGesture(WM_MACTAB_CANCEL);
+                return 1;
+            }
+            if (IsAltKey(vk) || vk == VK_SHIFT || vk == VK_LSHIFT || vk == VK_RSHIFT ||
+                vk == VK_CONTROL || vk == VK_LCONTROL || vk == VK_RCONTROL)
+                return ::CallNextHookEx(nullptr, code, wParam, lParam);
+            return 1;
+        }
+
         switch (vk) {
         case VK_TAB:
         case VK_RIGHT:
@@ -583,6 +632,13 @@ void SetCarryWindows(bool enabled) {
 void SetMissionGesture(Gesture gesture) {
     g_options.missionGesture = gesture;
     MACTAB_DIAG("hotkey: Mission Control on %s", GestureName(gesture));
+}
+
+void SetCycleKey(DWORD scanCode, bool panel) {
+    g_options.cycleScanCode = scanCode;
+    g_options.cyclePanel    = panel;
+    MACTAB_DIAG("hotkey: cycle shortcut scan 0x%02lX, %s", scanCode,
+                panel ? "panel" : "fast");
 }
 
 void SetTiming(UINT revealDelayMs, bool leftAltOnly) {

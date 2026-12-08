@@ -128,7 +128,8 @@ void CloseMission(bool commitDesktop = false, int desktop = -1);
 void StartWatchingWindows();
 void StopWatchingWindows();
 
-void BeginGesture(bool reverse) {
+void BeginGesture(bool reverse, bool windowsOfForeground = false,
+                  bool populate = true) {
     Gesture& g = g_app.gesture;
 
     // Both own the keyboard and only one of them can have it. Alt+Tab wins,
@@ -170,10 +171,75 @@ void BeginGesture(bool reverse) {
     const int count = static_cast<int>(g.apps.size());
     g.index = (count < 2) ? 0 : (reverse ? count - 1 : 1);
 
+    // The standalone cycle opens already inside the app that owns the
+    // foreground window, with the selection on its NEXT window. That is where a
+    // Cmd+` press starts on macOS: never the window you are already looking at.
+    if (windowsOfForeground && count > 0) {
+        const HWND foreground = ::GetForegroundWindow();
+        int  slot  = 0;
+        bool found = false;
+        for (int i = 0; i < count && !found; ++i) {
+            for (const SwitcherWindow& window : g.apps[static_cast<size_t>(i)].windows) {
+                if (window.hwnd == foreground) {
+                    slot  = i;
+                    found = true;
+                    break;
+                }
+            }
+        }
+
+        const SwitcherApp& app = g.apps[static_cast<size_t>(slot)];
+        if (app.windows.size() > 1) {
+            g.windowMode = true;
+            g.appIndex   = slot;
+            const int windows = static_cast<int>(app.windows.size());
+            g.index = reverse ? windows - 1 : 1;
+        }
+
+        MACTAB_DIAG("gesture: cycle on %s (%zu window(s), owner %s)",
+                    ToUtf8(app.displayName).c_str(), app.windows.size(),
+                    found ? "matched" : "guessed from the MRU order");
+    }
+
     MACTAB_DIAG("gesture: begin, %d app(s), start index %d (reverse %d)",
                 count, g.index, reverse ? 1 : 0);
 
-    PopulatePanel();
+    if (populate)
+        PopulatePanel();
+}
+
+// The standalone cycle shortcut in fast mode: one window forward per press,
+// nothing drawn. The list is snapshotted on the first press and kept for the
+// life of the gesture, so the walk is stable even though activating a window
+// reorders the MRU list underneath it.
+void CycleForegroundWindows() {
+    Gesture& g = g_app.gesture;
+
+    if (!g.active) {
+        BeginGesture(false, /*windowsOfForeground=*/true, /*populate=*/false);
+        if (!g.active || g.apps.empty())
+            return;
+    }
+
+    if (!g.windowMode || g.appIndex < 0 ||
+        g.appIndex >= static_cast<int>(g.apps.size()))
+        return;
+
+    const SwitcherApp& app = g.apps[static_cast<size_t>(g.appIndex)];
+    const int windows = static_cast<int>(app.windows.size());
+    if (windows < 2 || g.index < 0 || g.index >= windows)
+        return;
+
+    const HWND target = app.windows[static_cast<size_t>(g.index)].hwnd;
+    MACTAB_DIAG("cycle: window %d of %d of %s", g.index + 1, windows,
+                ToUtf8(app.displayName).c_str());
+
+    // Advance before activating. ActivateWindow moves the target to the front
+    // of the MRU order, so recomputing "next" afterwards would bounce between
+    // the same two windows rather than walk the app's list.
+    g.index = (g.index + 1) % windows;
+
+    ActivateWindow(target, 0);
 }
 
 // The icon request for one app at the panel's current tile size.
@@ -1318,6 +1384,11 @@ void ReloadSettingsFromFile() {
 // than polled, so those two have to be pushed rather than pulled.
 void ApplySettings() {
     hotkey::SetTiming(config::Current().revealDelayMs, config::Current().leftAltOnly);
+
+    DWORD cycleScanCode = 0;
+    config::ParseCycleKey(config::Current().cycleWindowsKey, cycleScanCode);
+    hotkey::SetCycleKey(cycleScanCode, config::Current().cycleWindowsMode != L"fast");
+
     capture::Force(capture::ParseSource(config::Current().captureSource.c_str()));
 
     // A machine that starts working deserves to be told about it again if it
@@ -1437,7 +1508,13 @@ LRESULT CALLBACK HostWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
     switch (msg) {
     // --- Switcher gesture, posted from the hook thread ---------------------
     case hotkey::WM_MACTAB_BEGIN:
-        BeginGesture(wParam != 0);
+        // Bit 0 is Shift (reverse), bit 1 is the standalone cycle: open inside
+        // the foreground app's windows instead of on the app row.
+        BeginGesture((wParam & 1) != 0, (wParam & 2) != 0);
+        return 0;
+
+    case hotkey::WM_MACTAB_CYCLE:
+        CycleForegroundWindows();
         return 0;
 
     case hotkey::WM_MACTAB_SELECT:
@@ -1992,6 +2069,12 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE, _In_ LPWSTR c
     hotkeyOptions.revealDelayMs = config::Current().revealDelayMs;
     hotkeyOptions.leftAltOnly   = config::Current().leftAltOnly;
     hotkeyOptions.missionGesture = MissionGesture();
+
+    // ParseCycleKey leaves the code at 0 when the value is empty or does not
+    // name a physical key, which is how the shortcut is turned off.
+    config::ParseCycleKey(config::Current().cycleWindowsKey,
+                          hotkeyOptions.cycleScanCode);
+    hotkeyOptions.cyclePanel = config::Current().cycleWindowsMode != L"fast";
     if (!hotkey::Start(g_app.host, hotkeyOptions)) {
         ::MessageBoxW(nullptr,
                       L"MacTab could not install its keyboard hook, so Alt+Tab cannot "

@@ -51,6 +51,17 @@ const wchar_t* kDefaultIniHead =
     L"; you use a layout where AltGr (Ctrl+RightAlt) types @ # { } [ ].\r\n"
     L"LeftAltOnly=1\r\n"
     L"\r\n"
+    L"; Standalone shortcut: cycle the windows of the app in front without going\r\n"
+    L"; through Alt+Tab first. The key is named by POSITION, not by the character\r\n"
+    L"; it types: oem3 is the key above Tab, which is ` on a US layout and | /\r\n"
+    L"; degrees on a Latin American one. Also takes a raw scan code, e.g.\r\n"
+    L"; alt+scan:41. Empty or none turns the shortcut off.\r\n"
+    L"CycleWindowsKey=alt+oem3\r\n"
+    L"\r\n"
+    L"; panel = show the app's windows with previews, switch on release of Alt;\r\n"
+    L"; fast  = switch on the key press with nothing drawn on screen.\r\n"
+    L"CycleWindowsMode=panel\r\n"
+    L"\r\n"
     L"; Icon tile size in logical pixels at 100% scaling.\r\n"
     L"TileSize=128\r\n"
     L"\r\n"
@@ -454,6 +465,7 @@ PanelDisplay ParsePanelDisplay(const std::wstring& text) {
     return PanelDisplay::ActiveWindow;
 }
 
+
 // Executable stem, or a filesystem-safe form of the AUMID.
 std::wstring ThemeName(const std::wstring& exePath, const std::wstring& aumid) {
     if (!aumid.empty()) {
@@ -607,6 +619,9 @@ void ReadSettings() {
     g_settings.glassRefraction = ReadBool(L"GlassRefraction", true);
     g_settings.glassRimTap     = ReadBool(L"GlassRimTap", true);
 
+    g_settings.cycleWindowsKey   = ReadKeyword(L"CycleWindowsKey", L"alt+oem3");
+    g_settings.cycleWindowsMode  = ReadKeyword(L"CycleWindowsMode", L"panel");
+
     g_settings.missionEnabled    = ReadBool(L"MissionEnabled", false);
     g_settings.missionGesture    = ReadKeyword(L"MissionGesture", L"wintab");
     g_settings.missionGroupByApp = ReadBool(L"MissionGroupByApp", true);
@@ -659,6 +674,115 @@ void ReadSettings() {
 }
 
 } // namespace
+
+bool ParseCycleKey(const std::wstring& value, DWORD& scanCodeOut) {
+    scanCodeOut = 0;
+
+    std::wstring lowered;
+    lowered.reserve(value.size());
+    for (wchar_t c : value) {
+        if (c == L' ' || c == L'\t')
+            continue;
+        // ASCII lowering only: these values are key names, and avoiding
+        // std::towlower keeps <cwctype> out of this translation unit.
+        if (c >= L'A' && c <= L'Z')
+            c = static_cast<wchar_t>(c - L'A' + L'a');
+        lowered.push_back(c);
+    }
+
+    if (lowered.empty() || lowered == L"none" || lowered == L"off")
+        return false;
+
+    const size_t plus = lowered.rfind(L'+');
+    const std::wstring modifiers = (plus == std::wstring::npos) ? std::wstring{}
+                                                               : lowered.substr(0, plus);
+    const std::wstring key = (plus == std::wstring::npos) ? lowered
+                                                          : lowered.substr(plus + 1);
+
+    // The gesture only ever runs while Alt is held; a value without it would
+    // never fire, so it is a typo rather than a preference.
+    if (modifiers.find(L"alt") == std::wstring::npos || key.empty())
+        return false;
+
+    // scan:41 or scan:0x29, for a key the table below does not name.
+    if (key.rfind(L"scan:", 0) == 0) {
+        size_t at = 5;
+        bool hex = false;
+        if (at + 1 < key.size() && key[at] == L'0' && key[at + 1] == L'x') {
+            hex = true;
+            at += 2;
+        }
+        if (at >= key.size())
+            return false;
+
+        DWORD code = 0;
+        for (; at < key.size(); ++at) {
+            const wchar_t c = key[at];
+            DWORD digit = 0;
+            if (c >= L'0' && c <= L'9')                       digit = static_cast<DWORD>(c - L'0');
+            else if (hex && c >= L'a' && c <= L'f')           digit = static_cast<DWORD>(10 + c - L'a');
+            else return false;
+            code = code * (hex ? 16u : 10u) + digit;
+            if (code > 0xFF)
+                return false;
+        }
+
+        if (!code)
+            return false;
+        scanCodeOut = code;
+        return true;
+    }
+
+    // Named by POSITION, not by character: oem3 is the key above Tab on every
+    // layout, which is what the in-gesture shortcut already uses. The backtick
+    // aliases are here because the README names that key by its US character.
+    struct Named {
+        const wchar_t* name;
+        DWORD          code;
+    };
+    static const Named kNames[] = {
+        {L"oem3", 0x29}, {L"backtick", 0x29}, {L"grave", 0x29}, {L"`", 0x29},
+        {L"oem5", 0x2B}, {L"oem102", 0x56},
+        {L"tab", 0x0F}, {L"space", 0x39}, {L"enter", 0x1C}, {L"esc", 0x01},
+        {L"escape", 0x01},
+        {L"up", 0x48}, {L"down", 0x50}, {L"left", 0x4B}, {L"right", 0x4D},
+    };
+    for (const Named& named : kNames) {
+        if (key == named.name) {
+            scanCodeOut = named.code;
+            return true;
+        }
+    }
+
+    if (key.size() == 1) {
+        struct Row {
+            const wchar_t* letters;
+            DWORD          first;
+        };
+        static const Row kRows[] = {
+            {L"qwertyuiop", 0x10},
+            {L"asdfghjkl",  0x1E},
+            {L"zxcvbnm",    0x2C},
+        };
+        for (const Row& row : kRows) {
+            if (const size_t at = std::wstring(row.letters).find(key[0]);
+                at != std::wstring::npos) {
+                scanCodeOut = row.first + static_cast<DWORD>(at);
+                return true;
+            }
+        }
+        if (key[0] >= L'1' && key[0] <= L'9') {
+            scanCodeOut = 0x02 + static_cast<DWORD>(key[0] - L'1');
+            return true;
+        }
+        if (key[0] == L'0') {
+            scanCodeOut = 0x0B;
+            return true;
+        }
+    }
+
+    return false;
+}
 
 const Settings& Current() { return g_settings; }
 
