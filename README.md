@@ -37,6 +37,7 @@ Releasing Alt switches to the one selected.
 | `↓` | Expand the selected application into its windows |
 | `Q` | Quit the application |
 | `W` | Close one window |
+| `Q` with the window strip open | Close the highlighted window, not the app |
 | `H` | Minimise every window the application has open |
 | `Esc` | Close the panel without switching |
 | Mouse | Hover to select, click to switch |

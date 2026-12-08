@@ -559,19 +559,27 @@ void HandleActionKey(WORD virtualKey) {
 
     switch (virtualKey) {
     case 'Q':
-        QuitApp(app);
-        // The app is going away, so drop its tile and keep the gesture alive.
-        // macOS lets you quit several apps in one Cmd-Tab hold. Quitting the
-        // app you were looking inside also collapses the expansion.
-        g.apps.erase(g.apps.begin() + appSlot);
-        g.windowMode = false;
-        if (g.apps.empty()) {
-            g_app.panel.Hide();
+        // In the window strip this is the same as W: close the window under the
+        // highlight, not the application that owns it.
+        //
+        // Quitting the app belongs to the app row, where the tile stands for
+        // the whole application. Here every tile is one window of one app, and
+        // taking the whole app down from that list is a far larger action than
+        // anything on screen suggests.
+        if (!g.windowMode) {
+            QuitApp(app);
+            // The app is going away, so drop its tile and keep the gesture
+            // alive. macOS lets you quit several apps in one Cmd-Tab hold.
+            g.apps.erase(g.apps.begin() + appSlot);
+            if (g.apps.empty()) {
+                g_app.panel.Hide();
+                return;
+            }
+            g.index = (std::min)(appSlot, static_cast<int>(g.apps.size()) - 1);
+            PopulatePanel();
             return;
         }
-        g.index = (std::min)(appSlot, static_cast<int>(g.apps.size()) - 1);
-        PopulatePanel();
-        return;
+        [[fallthrough]];
 
     case 'W': {
         // From the app row this is the window a commit would land on. Once the
