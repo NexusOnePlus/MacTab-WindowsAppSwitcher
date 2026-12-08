@@ -221,6 +221,14 @@ struct Panel::Impl {
     void PositionTiles(bool animate);
     void UploadIcon(size_t index);
     void UploadBitmap(size_t index, const Bitmap& source, bool letterbox);
+
+    // How far the highlight extends beyond the tile, in physical pixels.
+    //
+    // A fraction of the tile, but never more than half the panel's padding: the
+    // highlight is drawn as a sibling of the strip, outside the tile layer's
+    // clip, so at a large tile size an unclamped inset reaches past the glass
+    // and the corners are drawn over the desktop.
+    float SelectionInsetPx() const;
     int  HitTestScreen(POINT screenPoint) const;
 
     float Scaled(float logical) const { return logical * dpiScale; }
@@ -720,9 +728,15 @@ void Panel::Impl::StartCapture() {
 //
 // Clamped to half the highlight's own size for the shrink-to-fit case: at
 // kMinTileSize the box is only 45 across and a 62 extent has no meaning there.
+float Panel::Impl::SelectionInsetPx() const {
+    const float tile    = (tilePx > 0.0f) ? tilePx : Scaled(layout::kTileSize);
+    const float padding = Scaled(layout::kPanelPadding);
+    return (std::min)(tile * layout::kSelectionInset, padding * 0.5f);
+}
+
 void Panel::Impl::BakeSelection() {
     const float tile = (tilePx > 0.0f) ? tilePx : Scaled(layout::kTileSize);
-    const float box  = tile * (1.0f + 2.0f * layout::kSelectionInset);
+    const float box  = tile + 2.0f * SelectionInsetPx();
 
     const float radius = (std::min)(panelRadiusPx, box * 0.5f);
     const int   cell   = static_cast<int>(std::ceil(radius)) + 2;
@@ -1446,7 +1460,7 @@ void Panel::Impl::PositionTiles(bool animate) {
     }
 
     if (selected >= 0 && selected < static_cast<int>(tileVisuals.size())) {
-        const float inset = tilePx * layout::kSelectionInset;
+        const float inset = SelectionInsetPx();
 
         // The highlight is a sibling of the strip rather than a child of it, so
         // it does not inherit the strip's offset and has to carry the scroll
