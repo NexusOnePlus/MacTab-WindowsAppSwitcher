@@ -4,6 +4,10 @@
 
 <h1 align="center">MacTab</h1>
 
+> **This is a fork.** It adds a standalone shortcut that cycles the windows of
+> the app in front, with window previews. See [NOTICE](NOTICE) for the list of
+> modifications. Upstream: [Walid-Idrissi-Labs/MacTab-WindowsAppSwitcher](https://github.com/Walid-Idrissi-Labs/MacTab-WindowsAppSwitcher).
+
 <p align="center">An application switcher for Windows 10 and 11.</p>
 
 <p align="center">

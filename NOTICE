@@ -1,0 +1,28 @@
+MacTab is licensed under the GNU General Public License, version 3.
+See LICENSE.
+
+This repository is a fork of:
+
+    https://github.com/Walid-Idrissi-Labs/MacTab-WindowsAppSwitcher
+
+maintained by NexusOnePlus, and it has been modified. The modifications are
+distributed under the same license, GPL-3.0.
+
+Modified on 2026-12-08:
+
+    src/config.h, src/config.cpp    CycleWindowsKey, CycleWindowsMode and
+                                    WindowTileScale settings.
+    src/hotkey.h, src/hotkey.cpp    Standalone cycle-windows shortcut, with a
+                                    panel mode and a no-UI fast mode.
+    src/main.cpp                    Gesture handling for the shortcut; wiring
+                                    for the preview worker.
+    src/panel.h, src/panel.cpp      Window previews on the tiles, a tunable
+                                    window tile size, and a selection highlight
+                                    clamped inside the glass.
+    src/mission.cpp                 Falls back to IDCompositionDevice (v1)
+                                    before giving up on live thumbnails.
+    src/previews.h                  New file: window snapshot worker.
+    src/previews.cpp
+
+Upstream copyright remains with the original authors. Nothing in this fork
+removes or replaces their notices.
