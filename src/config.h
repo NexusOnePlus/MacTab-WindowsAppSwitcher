@@ -54,6 +54,11 @@ struct Settings {
     // Alt; "fast" switches on the key press with nothing drawn at all.
     std::wstring cycleWindowsMode = L"panel";
 
+    // How much bigger a window tile is than an app tile, as a multiple of
+    // TileSize. A picture of a window is unreadable at icon size, so the window
+    // strip asks for its own scale; 3.5 is 448 px at the default 128.
+    float windowTileScale = 3.5f;
+
     // Logical tile size at 96 DPI.
     int tileSize = 128;
 

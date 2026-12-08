@@ -62,6 +62,11 @@ const wchar_t* kDefaultIniHead =
     L"; fast  = switch on the key press with nothing drawn on screen.\r\n"
     L"CycleWindowsMode=panel\r\n"
     L"\r\n"
+    L"; How much bigger a window tile is than an app tile, as a multiple of\r\n"
+    L"; TileSize. 3.5 is 448 px at the default 128; the strip shrinks the tiles\r\n"
+    L"; to fit the monitor when an app has many windows.\r\n"
+    L"WindowTileScale=3.5\r\n"
+    L"\r\n"
     L"; Icon tile size in logical pixels at 100% scaling.\r\n"
     L"TileSize=128\r\n"
     L"\r\n"
@@ -621,6 +626,9 @@ void ReadSettings() {
 
     g_settings.cycleWindowsKey   = ReadKeyword(L"CycleWindowsKey", L"alt+oem3");
     g_settings.cycleWindowsMode  = ReadKeyword(L"CycleWindowsMode", L"panel");
+    ReadFloat(L"WindowTileScale", g_settings.windowTileScale);
+    g_settings.windowTileScale =
+        (std::max)(1.0f, (std::min)(6.0f, g_settings.windowTileScale));
 
     g_settings.missionEnabled    = ReadBool(L"MissionEnabled", false);
     g_settings.missionGesture    = ReadKeyword(L"MissionGesture", L"wintab");

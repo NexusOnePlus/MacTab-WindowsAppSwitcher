@@ -347,7 +347,7 @@ void PopulatePanel() {
     // disk-cache every icon at the wrong size.
     // Window tiles carry a picture, and a picture at icon size is a smudge.
     // The app row keeps its configured size.
-    g_app.panel.SetTileScale(g.windowMode ? 1.75f : 1.0f);
+    g_app.panel.SetTileScale(g.windowMode ? config::Current().windowTileScale : 1.0f);
 
     g_app.panel.PrepareLayout(static_cast<int>(g.windowMode
         ? (g.appIndex >= 0 && g.appIndex < static_cast<int>(g.apps.size())
