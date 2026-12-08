@@ -63,9 +63,23 @@ bool Tray::Create(HINSTANCE instance, HWND owner, UINT callbackMsg, UINT iconRes
         m_icon = ::LoadIconW(nullptr, IDI_APPLICATION);
     }
 
+    if (!TryAdd()) {
+        MACTAB_FAIL("tray: Shell_NotifyIcon(NIM_ADD) failed (err %lu)", ::GetLastError());
+        return false;
+    }
+
+    MACTAB_DIAG("tray: icon added");
+    return true;
+}
+
+bool Tray::TryAdd() {
+    if (!m_owner) return false;
+
+    // A stray NIM_ADD when one already exists is harmless, which is what makes
+    // this safe to call on a timer and on TaskbarCreated alike.
     NOTIFYICONDATAW nid = MakeData();
     if (!::Shell_NotifyIconW(NIM_ADD, &nid)) {
-        MACTAB_FAIL("tray: Shell_NotifyIcon(NIM_ADD) failed (err %lu)", ::GetLastError());
+        MACTAB_WARN("tray: Shell_NotifyIcon(NIM_ADD) failed (err %lu)", ::GetLastError());
         return false;
     }
 
@@ -74,24 +88,15 @@ bool Tray::Create(HINSTANCE instance, HWND owner, UINT callbackMsg, UINT iconRes
     ::Shell_NotifyIconW(NIM_SETVERSION, &nid);
 
     m_added = true;
-    MACTAB_DIAG("tray: icon added");
     return true;
 }
 
 void Tray::Readd() {
     if (!m_owner) return;
 
-    // Explorer restarted, so our previous registration is gone. A stray NIM_ADD
-    // when one already exists is harmless.
-    NOTIFYICONDATAW nid = MakeData();
-    if (::Shell_NotifyIconW(NIM_ADD, &nid)) {
-        nid.uVersion = NOTIFYICON_VERSION_4;
-        ::Shell_NotifyIconW(NIM_SETVERSION, &nid);
-        m_added = true;
+    // Explorer restarted, so our previous registration is gone.
+    if (TryAdd())
         MACTAB_DIAG("tray: icon re-added after Explorer restart");
-    } else {
-        MACTAB_WARN("tray: re-add failed (err %lu)", ::GetLastError());
-    }
 }
 
 void Tray::ShowBalloon(const wchar_t* title, const wchar_t* text) {

@@ -59,6 +59,15 @@ constexpr UINT_PTR kMissionWatchTimer = 1;
 constexpr UINT_PTR kSettingsReloadTimer  = 2;
 constexpr UINT     kSettingsReloadDelayMs = 250;
 
+// Retries the notification-area icon when the shell was not ready for it.
+//
+// A task that starts at logon can beat explorer to the tray, and
+// Shell_NotifyIcon fails outright in that window. The TaskbarCreated broadcast
+// exists for the opposite race, explorer restarting under a running app: it
+// cannot help a process that was not listening when explorer announced itself.
+constexpr UINT_PTR kTrayRetryTimer = 3;
+constexpr UINT     kTrayRetryMs    = 2000;
+
 UINT g_msgRequestQuit    = 0;   // RegisterWindowMessage(kQuitMessageName)
 UINT g_msgTaskbarCreated = 0;   // RegisterWindowMessage(L"TaskbarCreated")
 
@@ -195,11 +204,14 @@ void BeginGesture(bool reverse, bool windowsOfForeground = false,
         }
 
         const SwitcherApp& app = g.apps[static_cast<size_t>(slot)];
-        if (app.windows.size() > 1) {
+        if (!app.windows.empty()) {
+            // One window is not a special case: the panel still shows its
+            // picture, which is the point of the shortcut. There is nowhere to
+            // advance to, so the selection rests on it.
+            const int windows = static_cast<int>(app.windows.size());
             g.windowMode = true;
             g.appIndex   = slot;
-            const int windows = static_cast<int>(app.windows.size());
-            g.index = reverse ? windows - 1 : 1;
+            g.index      = (windows < 2) ? 0 : (reverse ? windows - 1 : 1);
         }
 
         MACTAB_DIAG("gesture: cycle on %s (%zu window(s), owner %s)",
@@ -296,7 +308,7 @@ void RequestPreviews(uint64_t epoch) {
     if (g.appIndex < 0 || g.appIndex >= static_cast<int>(g.apps.size())) return;
 
     const SwitcherApp& app = g.apps[static_cast<size_t>(g.appIndex)];
-    if (app.windows.size() < 2) return;
+    if (app.windows.empty()) return;
 
     std::vector<HWND> windows;
     windows.reserve(app.windows.size());
@@ -1615,6 +1627,12 @@ LRESULT CALLBACK HostWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         return 0;
 
     case WM_TIMER:
+        if (wParam == kTrayRetryTimer) {
+            if (g_app.tray.Added() || g_app.tray.TryAdd()) {
+                ::KillTimer(hwnd, kTrayRetryTimer);
+                MACTAB_DIAG("tray: icon added once the shell was ready");
+            }
+        }
         if (wParam == kMissionWatchTimer) SyncMission();
         if (wParam == kSettingsReloadTimer) {
             // One-shot: Win32 timers repeat, and this one has nothing to do
@@ -2097,8 +2115,10 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE, _In_ LPWSTR c
     }
 
     if (!g_app.tray.Create(instance, g_app.host, WM_MACTAB_TRAY, IDI_APPICON,
-                           L"MacTab " MACTAB_VERSION_W))
-        MACTAB_WARN("boot: tray icon unavailable; continuing headless");
+                           L"MacTab " MACTAB_VERSION_W)) {
+        MACTAB_WARN("boot: tray icon unavailable; retrying until the shell is ready");
+        ::SetTimer(g_app.host, kTrayRetryTimer, kTrayRetryMs, nullptr);
+    }
 
     // The panel is created and fully pre-warmed at startup, then shown and
     // hidden for the rest of the session. Building the visual tree on demand

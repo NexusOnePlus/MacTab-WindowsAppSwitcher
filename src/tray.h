@@ -29,6 +29,16 @@ public:
     // silently disappears until the next reboot.
     void Readd();
 
+    // Add the icon again without reloading it.
+    //
+    // For a boot that beat the shell to the notification area: Shell_NotifyIcon
+    // fails until explorer's tray window exists, and the TaskbarCreated
+    // broadcast is only heard by a process that was already listening when it
+    // went out, which is precisely the one that starts first and is not. The
+    // caller retries this on a timer until it answers true.
+    bool TryAdd();
+    bool Added() const { return m_added; }
+
     void ShowBalloon(const wchar_t* title, const wchar_t* text);
 
     // Registered "TaskbarCreated" broadcast. Returns 0 if registration failed.

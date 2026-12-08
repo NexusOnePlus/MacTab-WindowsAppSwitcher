@@ -50,9 +50,17 @@ void WorkerMain() {
         const int capture = (std::max)(job.size * 2, 64);
 
         for (size_t i = 0; i < job.windows.size(); ++i) {
+            const double started = NowMs();
             Bitmap shot = thumbnail::Snapshot(job.windows[i], capture, capture);
-            if (shot.Empty())
+            if (shot.Empty()) {
+                MACTAB_WARN("previews: window %p produced no picture after %.1f ms",
+                            static_cast<void*>(job.windows[i]), NowMs() - started);
                 continue;
+            }
+
+            MACTAB_DIAG("previews: window %p captured %dx%d in %.1f ms",
+                        static_cast<void*>(job.windows[i]), shot.width, shot.height,
+                        NowMs() - started);
 
             auto* result = new Result{ job.epoch, static_cast<int>(i),
                                        std::move(shot) };
@@ -60,6 +68,8 @@ void WorkerMain() {
             if (!::PostMessageW(job.notify, job.message,
                                 static_cast<WPARAM>(job.epoch),
                                 reinterpret_cast<LPARAM>(result))) {
+                MACTAB_WARN("previews: PostMessage failed (err %lu); dropping a tile",
+                            ::GetLastError());
                 delete result;
                 break;
             }
