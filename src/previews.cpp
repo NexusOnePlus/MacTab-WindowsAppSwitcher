@@ -17,15 +17,22 @@ std::thread g_worker;
 bool        g_stopping = false;
 bool        g_haveJob  = false;
 
-// One request to capture an app's windows. The notification target travels with
-// the job rather than being read from a global on the worker: Stop clears the
-// globals, and a job that outlived that would post to a window that is gone.
+// Where results go. Kept here rather than on the job: the job is reset when it
+// is dequeued, and a PostMessage with a null HWND is not an error, it posts to
+// the calling thread's own queue, where nothing will ever read it.
+HWND g_notifyWindow  = nullptr;
+UINT g_notifyMessage = 0;
+
+// One request to capture an app's windows. The notification target is copied
+// onto the job when it is dequeued, so the worker never reads the globals that
+// Stop clears, and a job that outlived a Stop cannot post to a window that is
+// already gone.
 struct Job {
     std::vector<HWND> windows;
-    int               size     = 0;
-    uint64_t          epoch    = 0;
-    HWND              notify   = nullptr;
-    UINT              message  = 0;
+    int               size    = 0;
+    uint64_t          epoch   = 0;
+    HWND              notify  = nullptr;
+    UINT              message = 0;
 };
 
 Job g_job;
@@ -42,6 +49,8 @@ void WorkerMain() {
             job      = std::move(g_job);
             g_job    = Job{};
             g_haveJob = false;
+            job.notify  = g_notifyWindow;
+            job.message = g_notifyMessage;
         }
 
         // Twice the tile: the panel letterboxes the picture to keep the
@@ -84,9 +93,9 @@ bool Start(HWND notifyWindow, UINT notifyMessage) {
     if (g_worker.joinable())
         return true;
 
-    g_job.notify  = notifyWindow;
-    g_job.message = notifyMessage;
-    g_stopping    = false;
+    g_notifyWindow  = notifyWindow;
+    g_notifyMessage = notifyMessage;
+    g_stopping      = false;
 
     g_worker = std::thread(WorkerMain);
     MACTAB_DIAG("previews: worker started");
@@ -106,6 +115,10 @@ void Stop() {
 
     g_wake.notify_all();
     g_worker.join();
+
+    g_notifyWindow  = nullptr;
+    g_notifyMessage = 0;
+
     MACTAB_DIAG("previews: worker stopped");
 }
 
