@@ -1043,12 +1043,18 @@ bool Mission::Impl::CreateDevices() {
     // wants in order to hand back a thumbnail visual belonging to our tree.
     // Which of these a given build admits to is not documented and any of them
     // will do, so this tries newest first and takes what it gets.
+    // Newest first, and then the original interface. The last one matters: on
+    // some builds the compositor answers only IDCompositionDevice, and without
+    // it every preview fell back to a static PrintWindow snapshot even though
+    // DWM was perfectly willing to hand back a live shared visual.
     if (auto device3 = compositor.try_as<IDCompositionDevice3>())
         dcompDevice = device3.as<IUnknown>();
     else if (auto desktop = compositor.try_as<IDCompositionDesktopDevice>())
         dcompDevice = desktop.as<IUnknown>();
     else if (auto device2 = compositor.try_as<IDCompositionDevice2>())
         dcompDevice = device2.as<IUnknown>();
+    else if (auto device1 = compositor.try_as<IDCompositionDevice>())
+        dcompDevice = device1.as<IUnknown>();
 
     if (!dcompDevice)
         MACTAB_WARN("mission: no DirectComposition device behind the compositor; "

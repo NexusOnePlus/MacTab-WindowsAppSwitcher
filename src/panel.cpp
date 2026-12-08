@@ -160,6 +160,11 @@ struct Panel::Impl {
     float scrollPx = 0.0f;
     float  dpiScale  = 1.0f;
     float  tilePx    = layout::kTileSize;
+
+    // Multiplier on config's TileSize, and what the last layout used, so a
+    // change between the app row and the window strip forces a re-layout.
+    float  tileScale     = 1.0f;
+    float  laidOutScale  = 1.0f;
     RECT   panelRect{};        // screen coords
     Theme  theme        = MakeTheme(false);
     bool   themeIsLight = false;
@@ -215,6 +220,7 @@ struct Panel::Impl {
     float CapsuleLuma(const RECT& screenRect) const;
     void PositionTiles(bool animate);
     void UploadIcon(size_t index);
+    void UploadBitmap(size_t index, const Bitmap& source, bool letterbox);
     int  HitTestScreen(POINT screenPoint) const;
 
     float Scaled(float logical) const { return logical * dpiScale; }
@@ -1292,7 +1298,7 @@ void Panel::Impl::Layout(int count) {
     // panel is always a single strip.
     layoutMetrics = layout::Compute(
         count, maxPanelWidth, dpiScale,
-        static_cast<float>(config::Current().tileSize));
+        static_cast<float>(config::Current().tileSize) * tileScale);
 
     const layout::Metrics& metrics = layoutMetrics;
     tilePx        = metrics.tileSize;
@@ -1341,26 +1347,62 @@ void Panel::Impl::Layout(int count) {
     // recording the count earlier would let SetItems skip the re-layout after a
     // recovery; rendering the gesture against half-updated geometry.
     laidOutCount = count;
+    laidOutScale = tileScale;
 }
 
 void Panel::Impl::UploadIcon(size_t index) {
     if (index >= items.size() || index >= tileVisuals.size()) return;
 
-    const Bitmap& icon = items[index].icon;
-    auto visual = tileVisuals[index];
+    const PanelItem& item = items[index];
 
-    if (icon.Empty()) {
-        // Neutral placeholder until the worker delivers. Never leave a hole,
-        // an empty slot reads as a bug, a grey tile reads as loading.
-        visual.Brush(compositor.CreateColorBrush(WUI::Color{ 60, 255, 255, 255 }));
+    // A window tile prefers the picture of the window; the icon is what it
+    // shows until the snapshot worker delivers, and what it falls back to for
+    // a window PrintWindow refuses.
+    if (!item.preview.Empty()) {
+        UploadBitmap(index, item.preview, true);
         return;
     }
 
-    Bitmap upload = icon;
+    if (item.icon.Empty()) {
+        // Neutral placeholder until the worker delivers. Never leave a hole,
+        // an empty slot reads as a bug, a grey tile reads as loading.
+        tileVisuals[index].Brush(compositor.CreateColorBrush(WUI::Color{ 60, 255, 255, 255 }));
+        return;
+    }
+
+    UploadBitmap(index, item.icon, false);
+}
+
+// One bitmap onto one tile. When letterbox is set it is drawn inside a square
+// surface at its own aspect ratio, which is what a window preview needs: tiles
+// are square because the app row's are, and stretching a window to fill one is
+// the difference between a preview and a funhouse mirror.
+void Panel::Impl::UploadBitmap(size_t index, const Bitmap& source, bool letterbox) {
+    if (index >= tileVisuals.size()) return;
+
+    Bitmap upload = source;
     PremultiplyInPlace(upload);
 
+    if (upload.Empty()) return;
+    const float sourceW = static_cast<float>(upload.width);
+    const float sourceH = static_cast<float>(upload.height);
+    if (sourceW <= 0.0f || sourceH <= 0.0f) return;
+
+    float surfaceW = sourceW;
+    float surfaceH = sourceH;
+    float drawW    = sourceW;
+    float drawH    = sourceH;
+
+    if (letterbox) {
+        surfaceW = (std::max)(1.0f, tilePx);
+        surfaceH = surfaceW;
+        const float fit = (std::min)(surfaceW / sourceW, surfaceH / sourceH);
+        drawW = sourceW * fit;
+        drawH = sourceH * fit;
+    }
+
     auto surface = graphics.CreateDrawingSurface(
-        { static_cast<float>(upload.width), static_cast<float>(upload.height) },
+        { surfaceW, surfaceH },
         winrt::Windows::Graphics::DirectX::DirectXPixelFormat::B8G8R8A8UIntNormalized,
         winrt::Windows::Graphics::DirectX::DirectXAlphaMode::Premultiplied);
 
@@ -1379,14 +1421,13 @@ void Panel::Impl::UploadIcon(size_t index) {
     if (SUCCEEDED(draw.dc->CreateBitmap(pixelSize, upload.pixels.data(),
                                         static_cast<UINT32>(upload.width * 4),
                                         &props, bitmap.Put()))) {
+        const float left = static_cast<float>(draw.offset.x) + (surfaceW - drawW) / 2.0f;
+        const float top  = static_cast<float>(draw.offset.y) + (surfaceH - drawH) / 2.0f;
         draw.dc->DrawBitmap(bitmap.Get(),
-                            D2D1::RectF(static_cast<float>(draw.offset.x),
-                                        static_cast<float>(draw.offset.y),
-                                        static_cast<float>(draw.offset.x + upload.width),
-                                        static_cast<float>(draw.offset.y + upload.height)));
+                            D2D1::RectF(left, top, left + drawW, top + drawH));
     }
 
-    visual.Brush(compositor.CreateSurfaceBrush(surface));
+    tileVisuals[index].Brush(compositor.CreateSurfaceBrush(surface));
 }
 
 void Panel::Impl::PositionTiles(bool animate) {
@@ -1497,7 +1538,8 @@ void Panel::SetItems(std::vector<PanelItem> items, int selectedIndex) {
 
     // PrepareLayout has usually just run for this exact count; laying out
     // again would mean a second SetWindowPos per gesture for nothing.
-    if (impl.laidOutCount != static_cast<int>(impl.items.size()))
+    if (impl.laidOutCount != static_cast<int>(impl.items.size()) ||
+        impl.laidOutScale != impl.tileScale)
         impl.Layout(static_cast<int>(impl.items.size()));
 
     // Reuse existing tile visuals; only create or trim the difference. Rebuilding
@@ -1569,6 +1611,20 @@ void Panel::UpdateIcon(const std::wstring& key, const Bitmap& icon) {
             impl.UploadIcon(i);
         }
     });
+}
+
+void Panel::UpdatePreview(int index, const Bitmap& preview) {
+    Impl& impl = *m_impl;
+
+    GuardPanel(impl, "UpdatePreview", [&] {
+        if (index < 0 || index >= static_cast<int>(impl.items.size())) return;
+        impl.items[static_cast<size_t>(index)].preview = preview;
+        impl.UploadIcon(static_cast<size_t>(index));
+    });
+}
+
+void Panel::SetTileScale(float scale) {
+    m_impl->tileScale = (scale > 0.1f) ? scale : 1.0f;
 }
 
 void Panel::Show() {

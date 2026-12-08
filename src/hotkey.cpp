@@ -144,7 +144,16 @@ LRESULT CALLBACK LowLevelKeyboardProc(int code, WPARAM wParam, LPARAM lParam) {
         if (!down)
             return ::CallNextHookEx(nullptr, code, wParam, lParam);
 
-        if (vk != VK_TAB && vk != VK_UP && vk != VK_LEFT && vk != VK_RIGHT)
+        // The cycle key is matched by scan code, not by virtual key, so it
+        // cannot be named in this list: on a non-US layout the key above Tab
+        // produces something other than VK_OEM_3, and this guard would have
+        // returned before the check below ever ran. That is exactly what made
+        // the standalone shortcut dead on a Latin American keyboard.
+        const bool maybeCycleKey =
+            g_options.cycleScanCode && key->scanCode == g_options.cycleScanCode;
+
+        if (vk != VK_TAB && vk != VK_UP && vk != VK_LEFT && vk != VK_RIGHT &&
+            !maybeCycleKey)
             return ::CallNextHookEx(nullptr, code, wParam, lParam);
 
         // Win+Tab opens Mission Control.

@@ -9,6 +9,15 @@ struct PanelItem {
     std::wstring key;
     std::wstring label;
     Bitmap       icon;      // empty renders a neutral placeholder
+
+    // A picture of the window this tile stands for, when the tile is a window
+    // rather than an application. Drawn in place of the icon, letterboxed so
+    // the window keeps its aspect ratio instead of being stretched to a square.
+    //
+    // Filled in later than the item list itself: PrintWindow costs real time on
+    // another process, so the panel shows the icon first and the preview lands
+    // when the worker has it.
+    Bitmap       preview;
 };
 
 // The switcher panel.
@@ -52,6 +61,15 @@ public:
 
     // Update one item's icon in place, for when the worker finishes late.
     void UpdateIcon(const std::wstring& key, const Bitmap& icon);
+
+    // Put a window's picture on the tile at `index`, once the snapshot worker
+    // has one. Ignored if the list has since changed underneath it, which is
+    // how a preview for a window that has already been closed is dropped.
+    void UpdatePreview(int index, const Bitmap& preview);
+
+    // Multiplier on the configured tile size. The window strip asks for bigger
+    // tiles than the app row: a preview is unreadable at icon size.
+    void SetTileScale(float scale);
 
     void Show();
     void Hide();

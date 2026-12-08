@@ -1,6 +1,9 @@
 #include "pch.h"
 #include <wtsapi32.h>
 
+#include <memory>
+#include <thread>
+
 #include "actions.h"
 #include "activate.h"
 #include "app.h"
@@ -34,6 +37,10 @@ constexpr UINT WM_MACTAB_ICON_READY = WM_APP + 2;
 // Posted by the panel window when the pointer moves over or clicks a tile.
 constexpr UINT WM_MACTAB_HOVER = WM_APP + 3;
 constexpr UINT WM_MACTAB_CLICK = WM_APP + 4;
+
+// Posted by the window-snapshot worker. wParam is the gesture epoch it was
+// captured for, lParam a heap PreviewReady the UI thread owns.
+constexpr UINT WM_MACTAB_PREVIEW_READY = WM_APP + 9;
 
 // Posted by the Mission Control overlay.
 constexpr UINT WM_MACTAB_MC_ACTIVATE = WM_APP + 5;
@@ -99,6 +106,7 @@ bool HasFlag(const wchar_t* cmdLine, const wchar_t* flag) {
 
 void PopulatePanel();
 void RefreshIcons();
+void RequestPreviews(int epoch);
 
 // Which chord the settings ask for. Anything unrecognised means Win+Tab, which
 // is the shipped default and the one an unreadable ini should fall back to.
@@ -274,14 +282,73 @@ void RefreshIcons() {
 // Build the panel's item list, pulling whatever icons are already cached and
 // queueing the rest. Tiles that are not ready yet render as placeholders and
 // are filled in when WM_MACTAB_ICON_READY arrives, so this never blocks.
+// Anything already in flight was captured for a list that no longer exists.
+// Bumped here rather than only when a gesture ends, because expanding an app,
+// quitting one, or closing a window all replace the list mid-gesture.
+int g_previewEpoch = 0;
+
+struct PreviewReady {
+    int    index = 0;
+    Bitmap bitmap;
+};
+
+// Capture the expanded app's windows on a worker.
+//
+// PrintWindow drives the target's own paint path and can take tens of
+// milliseconds per window, so it cannot run on the UI thread that owes the user
+// a reveal. Each result is posted back and drawn when it lands; until then the
+// tile keeps the app's icon, so a window that refuses to be captured is only
+// ever an icon tile and never a hole.
+void RequestPreviews(int epoch) {
+    Gesture& g = g_app.gesture;
+    if (!g.active || !g.windowMode || !g_app.panel.Ready()) return;
+    if (g.appIndex < 0 || g.appIndex >= static_cast<int>(g.apps.size())) return;
+
+    const SwitcherApp& app = g.apps[static_cast<size_t>(g.appIndex)];
+    if (app.windows.size() < 2) return;
+
+    std::vector<HWND> windows;
+    windows.reserve(app.windows.size());
+    for (const SwitcherWindow& window : app.windows)
+        windows.push_back(window.hwnd);
+
+    const int  size = g_app.panel.TileSizePx();
+    const HWND host = g_app.host;
+
+    MACTAB_DIAG("preview: capturing %zu window(s) at %d px (epoch %d)",
+                windows.size(), size, epoch);
+
+    std::thread([windows, size, epoch, host] {
+        for (size_t i = 0; i < windows.size(); ++i) {
+            Bitmap shot = thumbnail::Snapshot(windows[i], size * 2, size * 2);
+            if (shot.Empty())
+                continue;
+
+            auto* result = new PreviewReady{ static_cast<int>(i), std::move(shot) };
+            if (!::PostMessageW(host, WM_MACTAB_PREVIEW_READY,
+                                static_cast<WPARAM>(epoch),
+                                reinterpret_cast<LPARAM>(result))) {
+                delete result;
+                break;
+            }
+        }
+    }).detach();
+}
+
 void PopulatePanel() {
     Gesture& g = g_app.gesture;
     if (!g_app.panel.Ready()) return;
+
+    const int epoch = ++g_previewEpoch;
 
     // Resolve the layout first. TileSizePx() reflects the monitor the panel
     // will actually appear on; reading it before the panel has been laid out
     // returns the unscaled default, which on a 150% display would extract and
     // disk-cache every icon at the wrong size.
+    // Window tiles carry a picture, and a picture at icon size is a smudge.
+    // The app row keeps its configured size.
+    g_app.panel.SetTileScale(g.windowMode ? 1.75f : 1.0f);
+
     g_app.panel.PrepareLayout(static_cast<int>(g.windowMode
         ? (g.appIndex >= 0 && g.appIndex < static_cast<int>(g.apps.size())
                ? g.apps[static_cast<size_t>(g.appIndex)].windows.size()
@@ -311,6 +378,7 @@ void PopulatePanel() {
         }
 
         g_app.panel.SetItems(std::move(items), g.index);
+        RequestPreviews(epoch);
         return;
     }
 
@@ -1627,6 +1695,20 @@ LRESULT CALLBACK HostWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             const WORD altKey = hotkey::GestureAltKey();
             hotkey::EndGestureQuietly();
             CommitGesture(altKey);
+        }
+        return 0;
+    }
+
+    case WM_MACTAB_PREVIEW_READY: {
+        std::unique_ptr<PreviewReady> result(
+            reinterpret_cast<PreviewReady*>(lParam));
+        if (result && static_cast<int>(wParam) == g_previewEpoch &&
+            g_app.gesture.windowMode) {
+            MACTAB_DIAG("preview: tile %d delivered %dx%d", result->index,
+                        result->bitmap.width, result->bitmap.height);
+            g_app.panel.UpdatePreview(result->index, result->bitmap);
+        } else {
+            MACTAB_DIAG("preview: dropped a stale tile");
         }
         return 0;
     }
