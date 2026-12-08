@@ -1,0 +1,123 @@
+#include "pch.h"
+#include <condition_variable>
+#include <thread>
+
+#include "previews.h"
+#include "common.h"
+#include "diag.h"
+#include "thumbnail.h"
+
+namespace mactab::previews {
+namespace {
+
+std::mutex              g_lock;
+std::condition_variable g_wake;
+
+std::thread g_worker;
+bool        g_stopping = false;
+bool        g_haveJob  = false;
+
+// One request to capture an app's windows. The notification target travels with
+// the job rather than being read from a global on the worker: Stop clears the
+// globals, and a job that outlived that would post to a window that is gone.
+struct Job {
+    std::vector<HWND> windows;
+    int               size     = 0;
+    uint64_t          epoch    = 0;
+    HWND              notify   = nullptr;
+    UINT              message  = 0;
+};
+
+Job g_job;
+
+void WorkerMain() {
+    for (;;) {
+        Job job;
+        {
+            std::unique_lock<std::mutex> lock(g_lock);
+            g_wake.wait(lock, [] { return g_stopping || g_haveJob; });
+            if (g_stopping)
+                return;
+
+            job      = std::move(g_job);
+            g_job    = Job{};
+            g_haveJob = false;
+        }
+
+        // Twice the tile: the panel letterboxes the picture to keep the
+        // window's aspect ratio, so the drawn area is smaller than the tile and
+        // a capture at tile size would be upscaled back.
+        const int capture = (std::max)(job.size * 2, 64);
+
+        for (size_t i = 0; i < job.windows.size(); ++i) {
+            Bitmap shot = thumbnail::Snapshot(job.windows[i], capture, capture);
+            if (shot.Empty())
+                continue;
+
+            auto* result = new Result{ job.epoch, static_cast<int>(i),
+                                       std::move(shot) };
+
+            if (!::PostMessageW(job.notify, job.message,
+                                static_cast<WPARAM>(job.epoch),
+                                reinterpret_cast<LPARAM>(result))) {
+                delete result;
+                break;
+            }
+        }
+    }
+}
+
+} // namespace
+
+bool Start(HWND notifyWindow, UINT notifyMessage) {
+    std::lock_guard<std::mutex> guard(g_lock);
+    if (g_worker.joinable())
+        return true;
+
+    g_job.notify  = notifyWindow;
+    g_job.message = notifyMessage;
+    g_stopping    = false;
+
+    g_worker = std::thread(WorkerMain);
+    MACTAB_DIAG("previews: worker started");
+    return true;
+}
+
+void Stop() {
+    {
+        std::lock_guard<std::mutex> guard(g_lock);
+        if (!g_worker.joinable())
+            return;
+
+        g_stopping = true;
+        g_haveJob  = false;
+        g_job.windows.clear();
+    }
+
+    g_wake.notify_all();
+    g_worker.join();
+    MACTAB_DIAG("previews: worker stopped");
+}
+
+void Request(const std::vector<HWND>& windows, int size, uint64_t epoch) {
+    std::lock_guard<std::mutex> guard(g_lock);
+    if (g_stopping || !g_worker.joinable())
+        return;
+
+    g_job.windows = windows;
+    g_job.size    = size;
+    g_job.epoch   = epoch;
+    g_haveJob     = true;
+
+    g_wake.notify_one();
+    MACTAB_DIAG("previews: %zu window(s) queued at %d px (epoch %llu)",
+                windows.size(), size, static_cast<unsigned long long>(epoch));
+}
+
+void Cancel() {
+    std::lock_guard<std::mutex> guard(g_lock);
+    g_haveJob = false;
+    g_job.windows.clear();
+}
+
+} // namespace mactab::previews

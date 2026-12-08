@@ -145,10 +145,9 @@ LRESULT CALLBACK LowLevelKeyboardProc(int code, WPARAM wParam, LPARAM lParam) {
             return ::CallNextHookEx(nullptr, code, wParam, lParam);
 
         // The cycle key is matched by scan code, not by virtual key, so it
-        // cannot be named in this list: on a non-US layout the key above Tab
-        // produces something other than VK_OEM_3, and this guard would have
-        // returned before the check below ever ran. That is exactly what made
-        // the standalone shortcut dead on a Latin American keyboard.
+        // cannot be named in this list: on every layout whose key above Tab
+        // produces something other than VK_OEM_3, this guard would return
+        // before the check below ever ran, and the shortcut would be dead.
         const bool maybeCycleKey =
             g_options.cycleScanCode && key->scanCode == g_options.cycleScanCode;
 

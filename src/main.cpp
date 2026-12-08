@@ -1,9 +1,6 @@
 #include "pch.h"
 #include <wtsapi32.h>
 
-#include <memory>
-#include <thread>
-
 #include "actions.h"
 #include "activate.h"
 #include "app.h"
@@ -18,6 +15,7 @@
 #include "icons.h"
 #include "mission.h"
 #include "panel.h"
+#include "previews.h"
 #include "settings_watch.h"
 #include "thumbnail.h"
 #include "wallpaper.h"
@@ -285,21 +283,14 @@ void RefreshIcons() {
 // Anything already in flight was captured for a list that no longer exists.
 // Bumped here rather than only when a gesture ends, because expanding an app,
 // quitting one, or closing a window all replace the list mid-gesture.
-int g_previewEpoch = 0;
+uint64_t g_previewEpoch = 0;
 
-struct PreviewReady {
-    int    index = 0;
-    Bitmap bitmap;
-};
-
-// Capture the expanded app's windows on a worker.
+// Ask for a picture of every window of the expanded app.
 //
-// PrintWindow drives the target's own paint path and can take tens of
-// milliseconds per window, so it cannot run on the UI thread that owes the user
-// a reveal. Each result is posted back and drawn when it lands; until then the
-// tile keeps the app's icon, so a window that refuses to be captured is only
-// ever an icon tile and never a hole.
-void RequestPreviews(int epoch) {
+// The capture itself runs on previews' worker; this only decides which windows
+// are worth capturing. Nothing here waits, and a tile whose picture never
+// arrives keeps the app's icon.
+void RequestPreviews(uint64_t epoch) {
     Gesture& g = g_app.gesture;
     if (!g.active || !g.windowMode || !g_app.panel.Ready()) return;
     if (g.appIndex < 0 || g.appIndex >= static_cast<int>(g.apps.size())) return;
@@ -312,34 +303,14 @@ void RequestPreviews(int epoch) {
     for (const SwitcherWindow& window : app.windows)
         windows.push_back(window.hwnd);
 
-    const int  size = g_app.panel.TileSizePx();
-    const HWND host = g_app.host;
-
-    MACTAB_DIAG("preview: capturing %zu window(s) at %d px (epoch %d)",
-                windows.size(), size, epoch);
-
-    std::thread([windows, size, epoch, host] {
-        for (size_t i = 0; i < windows.size(); ++i) {
-            Bitmap shot = thumbnail::Snapshot(windows[i], size * 2, size * 2);
-            if (shot.Empty())
-                continue;
-
-            auto* result = new PreviewReady{ static_cast<int>(i), std::move(shot) };
-            if (!::PostMessageW(host, WM_MACTAB_PREVIEW_READY,
-                                static_cast<WPARAM>(epoch),
-                                reinterpret_cast<LPARAM>(result))) {
-                delete result;
-                break;
-            }
-        }
-    }).detach();
+    previews::Request(windows, g_app.panel.TileSizePx(), epoch);
 }
 
 void PopulatePanel() {
     Gesture& g = g_app.gesture;
     if (!g_app.panel.Ready()) return;
 
-    const int epoch = ++g_previewEpoch;
+    const uint64_t epoch = ++g_previewEpoch;
 
     // Resolve the layout first. TileSizePx() reflects the monitor the panel
     // will actually appear on; reading it before the panel has been laid out
@@ -457,6 +428,10 @@ void CommitGesture(WORD altVirtualKey) {
     g.windowMode = false;
     g_app.panel.Hide();
 
+    // Pictures still being captured are for a list that no longer exists.
+    previews::Cancel();
+    ++g_previewEpoch;
+
     if (!target) {
         hotkey::NeutralizeAlt(altVirtualKey);
         MACTAB_DIAG("gesture: commit with no target");
@@ -478,6 +453,9 @@ void CancelGesture(WORD altVirtualKey) {
     g.windowMode = false;
     g.apps.clear();
     g_app.panel.Hide();
+
+    previews::Cancel();
+    ++g_previewEpoch;
 
     hotkey::NeutralizeAlt(altVirtualKey);
     MACTAB_DIAG("gesture: cancelled");
@@ -531,8 +509,15 @@ void RevealPanel() {
     // how it gets verified without being able to watch the screen.
     const double started = NowMs();
     g_app.panel.Show();
-    MACTAB_DIAG("gesture: reveal, index %d of %zu, shown in %.2f ms",
-                g.index, g.apps.size(), NowMs() - started);
+    // The list being indexed is the expanded app's windows in window mode, not
+    // the app row; reporting the app count there reads as a selection past the
+    // end of the list.
+    int shown = static_cast<int>(g.apps.size());
+    if (g.windowMode && g.appIndex >= 0 && g.appIndex < shown)
+        shown = static_cast<int>(g.apps[static_cast<size_t>(g.appIndex)].windows.size());
+
+    MACTAB_DIAG("gesture: reveal, index %d of %d, shown in %.2f ms",
+                g.index, shown, NowMs() - started);
 
     ReportFlatPanel();
 }
@@ -1539,6 +1524,7 @@ void ShutdownSubsystems() {
     // already dismantled everything they talk to.
     StopWatchingWindows();
 
+    previews::Stop();
     icons::Stop();
     g_app.mission.Shutdown();
     g_app.panel.Shutdown();
@@ -1700,16 +1686,22 @@ LRESULT CALLBACK HostWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
     }
 
     case WM_MACTAB_PREVIEW_READY: {
-        std::unique_ptr<PreviewReady> result(
-            reinterpret_cast<PreviewReady*>(lParam));
-        if (result && static_cast<int>(wParam) == g_previewEpoch &&
-            g_app.gesture.windowMode) {
-            MACTAB_DIAG("preview: tile %d delivered %dx%d", result->index,
-                        result->bitmap.width, result->bitmap.height);
-            g_app.panel.UpdatePreview(result->index, result->bitmap);
-        } else {
-            MACTAB_DIAG("preview: dropped a stale tile");
+        std::unique_ptr<previews::Result> result(
+            reinterpret_cast<previews::Result*>(lParam));
+        if (!result)
+            return 0;
+
+        // The gesture may have moved on, or ended, while this was being
+        // captured: an index alone would then paint one app's window onto
+        // another app's tile.
+        if (result->epoch != g_previewEpoch || !g_app.gesture.windowMode) {
+            MACTAB_DIAG("previews: dropped a stale tile");
+            return 0;
         }
+
+        MACTAB_DIAG("previews: tile %d delivered %dx%d", result->index,
+                    result->bitmap.width, result->bitmap.height);
+        g_app.panel.UpdatePreview(result->index, result->bitmap);
         return 0;
     }
 
@@ -2130,6 +2122,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE, _In_ LPWSTR c
     if (config::Current().missionEnabled) EnsureMission();
 
     icons::Start(g_app.host, WM_MACTAB_ICON_READY);
+    previews::Start(g_app.host, WM_MACTAB_PREVIEW_READY);
 
     // Not fatal. Without it the glass only reloads from the tray item, which is
     // exactly what shipped before this, so there is nothing here worth refusing
