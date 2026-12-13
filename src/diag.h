@@ -17,7 +17,9 @@
 namespace mactab::diag {
 
 // `enabled` comes from the --diag command line flag. Writes to
-// %LOCALAPPDATA%\MacTab\diag.log, truncating any previous run's log.
+// %LOCALAPPDATA%\MacTab\logs\diag.log, truncating any previous run's log.
+// The subfolder matters: the folder above it is watched for settings changes,
+// and a log written there wakes the watcher on every line.
 void Init(bool enabled);
 void Shutdown();
 

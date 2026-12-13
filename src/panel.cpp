@@ -1646,6 +1646,7 @@ void Panel::Show() {
     if (impl.visible) return;
 
     const bool ok = GuardPanel(impl, "Show", [&] {
+    MACTAB_DIAG_TIMER("panel: Show");
     // Compose the glass now, from the frame captured when the gesture started.
     //
     // The label is re-baked after it, not before: its capsule is glass cut from

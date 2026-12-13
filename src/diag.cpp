@@ -38,8 +38,16 @@ void Init(bool enabled) {
     g_enabled = false;
     if (!enabled) return;
 
-    const std::wstring& dir = AppDataDir();
+    std::wstring dir = AppDataDir();
     if (dir.empty()) return;   // nowhere to write; stay silent rather than crash
+
+    // One level down, deliberately. %LOCALAPPDATA%\MacTab is the settings
+    // folder, and settings_watch watches it for changes; a log that grows in
+    // there wakes the watcher on every line, which logs, which wakes the
+    // watcher again. That loop only exists while --diag is on, which is exactly
+    // when somebody is trying to read the timings.
+    dir += L"\\logs";
+    ::CreateDirectoryW(dir.c_str(), nullptr);
 
     g_path = dir + L"\\diag.log";
 

@@ -27,7 +27,16 @@ bool LooksSwitchable(HWND hwnd) {
     if (exStyle & WS_EX_NOACTIVATE) return false;
 
     // A zero-length title is almost always an invisible helper window.
-    if (::GetWindowTextLengthW(hwnd) == 0) return false;
+    //
+    // Asked with a timeout, not with GetWindowTextLength: this runs in the
+    // WinEvent callback, which is dispatched on the UI thread, and the blocking
+    // form waits tens of seconds on a hung window.
+    DWORD_PTR length = 0;
+    if (::IsHungAppWindow(hwnd)) return false;
+    if (!::SendMessageTimeoutW(hwnd, WM_GETTEXTLENGTH, 0, 0,
+                               SMTO_ABORTIFHUNG | SMTO_BLOCK, 40, &length))
+        return false;
+    if (length == 0) return false;
 
     return true;
 }

@@ -20,13 +20,40 @@ std::wstring ClassNameOf(HWND hwnd) {
     return std::wstring(buffer, static_cast<size_t>(n > 0 ? n : 0));
 }
 
+// A window's title lives in another process, and both GetWindowTextLength and
+// GetWindowText send it a message. On a hung window that call blocks for as
+// long as the system takes to give up: measured at 24 seconds against a
+// deliberately wedged process, on the UI thread, once per window in a gesture
+// and once per foreground change. SendMessageTimeout with SMTO_ABORTIFHUNG
+// answers immediately instead, and returns the same text on every live window
+// that was compared side by side with GetWindowText.
+constexpr UINT kTitleTimeoutMs = 40;
+
 std::wstring TitleOf(HWND hwnd) {
-    const int length = ::GetWindowTextLengthW(hwnd);
-    if (length <= 0) return {};
+    // Cheap first: once the system has flagged the window, no message need be
+    // sent at all. It only reports true after the hung timeout, so the send
+    // below is what covers the first few seconds.
+    if (::IsHungAppWindow(hwnd))
+        return {};
+
+    DWORD_PTR result = 0;
+    if (!::SendMessageTimeoutW(hwnd, WM_GETTEXTLENGTH, 0, 0,
+                               SMTO_ABORTIFHUNG | SMTO_BLOCK, kTitleTimeoutMs,
+                               &result))
+        return {};
+
+    const int length = static_cast<int>(result);
+    if (length <= 0)
+        return {};
 
     std::wstring title(static_cast<size_t>(length) + 1, L'\0');
-    const int copied = ::GetWindowTextW(hwnd, title.data(), length + 1);
-    title.resize(static_cast<size_t>(copied > 0 ? copied : 0));
+    if (!::SendMessageTimeoutW(hwnd, WM_GETTEXT, static_cast<WPARAM>(length + 1),
+                               reinterpret_cast<LPARAM>(title.data()),
+                               SMTO_ABORTIFHUNG | SMTO_BLOCK, kTitleTimeoutMs,
+                               &result))
+        return {};
+
+    title.resize(static_cast<size_t>(result));
     return title;
 }
 

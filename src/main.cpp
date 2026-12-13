@@ -68,6 +68,16 @@ constexpr UINT     kSettingsReloadDelayMs = 250;
 constexpr UINT_PTR kTrayRetryTimer = 3;
 constexpr UINT     kTrayRetryMs    = 2000;
 
+// UI-thread heartbeat.
+//
+// Everything the user can see is served by one thread: the panel, the tray, the
+// gesture. If that thread is blocked, nothing reports it, so this measures the
+// gap between its own timer ticks and writes anything over a second to the log.
+// The tick is 500 ms, so a healthy thread shows gaps of about that.
+constexpr UINT_PTR kUiHeartbeatTimer = 4;
+constexpr UINT     kUiHeartbeatMs    = 500;
+ULONGLONG          g_lastHeartbeat   = 0;
+
 UINT g_msgRequestQuit    = 0;   // RegisterWindowMessage(kQuitMessageName)
 UINT g_msgTaskbarCreated = 0;   // RegisterWindowMessage(L"TaskbarCreated")
 
@@ -156,7 +166,10 @@ void BeginGesture(bool reverse, bool windowsOfForeground = false,
     // them arriving first, is how you get a switch that fights itself.
     CloseMission(false);
 
+    const double listStarted = NowMs();
     g.apps       = BuildSwitcherList();
+    MACTAB_DIAG("gesture: list built in %.2f ms, %zu app(s)",
+                NowMs() - listStarted, g.apps.size());
     g.active     = true;
     g.panelShown = false;
 
@@ -1635,6 +1648,15 @@ LRESULT CALLBACK HostWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         return 0;
 
     case WM_TIMER:
+        if (wParam == kUiHeartbeatTimer) {
+            const ULONGLONG now = ::GetTickCount64();
+            if (g_lastHeartbeat != 0 && now - g_lastHeartbeat > 1000) {
+                MACTAB_WARN("ui: stalled for %llu ms between heartbeats",
+                            static_cast<unsigned long long>(now - g_lastHeartbeat -
+                                                            kUiHeartbeatMs));
+            }
+            g_lastHeartbeat = now;
+        }
         if (wParam == kTrayRetryTimer) {
             if (g_app.tray.Added() || g_app.tray.TryAdd()) {
                 ::KillTimer(hwnd, kTrayRetryTimer);
@@ -2121,6 +2143,9 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE, _In_ LPWSTR c
         diag::Shutdown();
         return 1;
     }
+
+    ::SetTimer(g_app.host, kUiHeartbeatTimer, kUiHeartbeatMs, nullptr);
+    g_lastHeartbeat = ::GetTickCount64();
 
     if (!g_app.tray.Create(instance, g_app.host, WM_MACTAB_TRAY, IDI_APPICON,
                            L"MacTab " MACTAB_VERSION_W)) {
