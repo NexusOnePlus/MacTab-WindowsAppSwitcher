@@ -26,22 +26,19 @@ bool LooksSwitchable(HWND hwnd) {
     if (exStyle & WS_EX_TOOLWINDOW) return false;
     if (exStyle & WS_EX_NOACTIVATE) return false;
 
-    // A zero-length title is almost always an invisible helper window.
-    //
-    // Asked with a timeout, not with GetWindowTextLength: this runs in the
-    // WinEvent callback, which is dispatched on the UI thread, and the blocking
-    // form waits tens of seconds on a hung window.
-    DWORD_PTR length = 0;
-    if (::IsHungAppWindow(hwnd)) return false;
-    if (!::SendMessageTimeoutW(hwnd, WM_GETTEXTLENGTH, 0, 0,
-                               SMTO_ABORTIFHUNG | SMTO_BLOCK, 40, &length))
-        return false;
-    if (length == 0) return false;
-
-    return true;
+    // Read the cached caption of a foreign window. Waiting for its message
+    // loop here can lose a focus change precisely when an app is busy.
+    DWORD pid = 0;
+    ::GetWindowThreadProcessId(hwnd, &pid);
+    if (!pid || pid == ::GetCurrentProcessId()) return false;
+    wchar_t caption[2]{};
+    return ::GetWindowTextW(hwnd, caption, ARRAYSIZE(caption)) > 0;
 }
 
 void Remember(HWND hwnd) {
+    // An owned modal dialog is represented by its owner in the app list.
+    if (hwnd && !(::GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_APPWINDOW))
+        hwnd = ::GetAncestor(hwnd, GA_ROOTOWNER);
     if (!LooksSwitchable(hwnd)) return;
 
     const auto it = std::find(g_mru.begin(), g_mru.end(), hwnd);
@@ -96,6 +93,8 @@ void Stop() {
 }
 
 std::vector<HWND> Snapshot() {
+    // A second Alt+Tab can arrive before the queued foreground event.
+    Remember(::GetForegroundWindow());
     std::vector<HWND> live;
     live.reserve(g_mru.size());
 

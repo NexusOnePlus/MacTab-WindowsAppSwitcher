@@ -117,6 +117,8 @@ struct Panel::Impl {
     UINT      hoverMessage = 0;
     UINT      clickMessage = 0;
     int       hoveredIndex = -1;
+    POINT     lastPointer{};
+    bool      havePointer = false;
     bool      visible  = false;
     bool      ready    = false;
 
@@ -390,6 +392,13 @@ LRESULT CALLBACK PanelWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
     if (msg == WM_MOUSEMOVE || msg == WM_LBUTTONUP) {
         POINT point{ GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
         ::ClientToScreen(hwnd, &point);
+        // Windows can send WM_MOUSEMOVE when the panel appears under a
+        // stationary cursor. Keep the keyboard selection until it moves.
+        if (msg == WM_MOUSEMOVE) {
+            if (impl->havePointer && point.x == impl->lastPointer.x && point.y == impl->lastPointer.y) return 0;
+            impl->lastPointer = point;
+            impl->havePointer = true;
+        }
         const int index = impl->HitTestScreen(point);
 
         if (msg == WM_LBUTTONUP) {
@@ -1669,6 +1678,7 @@ void Panel::Show() {
     // SW_SHOWNA: show without activating, so the panel never becomes the
     // foreground window and never competes with the window we are about to
     // switch to.
+    impl.havePointer = ::GetCursorPos(&impl.lastPointer) != FALSE;
     ::ShowWindow(impl.hwnd, SW_SHOWNA);
     ::SetWindowPos(impl.hwnd, HWND_TOPMOST, 0, 0, 0, 0,
                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);

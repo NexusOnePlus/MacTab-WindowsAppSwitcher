@@ -110,9 +110,7 @@ constexpr float  kSharpRatio      = 1.8f;
 // bilinear does correctly, and so a spread pile still has pixels to magnify.
 constexpr float  kSharpOversample = 2.0f;
 
-// How long the whole sharpening pass may take. It runs after the reveal, so it
-// costs nothing anybody is waiting on, but a hung application can hold each
-// window for 50 ms and thirty of those is not a pause anybody would forgive.
+// Stop starting new captures after this much time on the preview worker.
 constexpr double kSharpBudgetMs   = 500.0;
 
 // The little cross that closes a desktop, as a fraction of a miniature's height,
@@ -149,10 +147,6 @@ float BackdropScale() {
     if (sigma < 4.0f) return 0.5f;
     return 0.25f;
 }
-
-// How long the snapshot tier may spend before the rest of the windows become
-// cards instead. Only reached when the shared-visual path is unavailable.
-constexpr double kSnapshotBudgetMs = 400.0;
 
 struct Theme {
     D2D1_COLOR_F backdropTint;
@@ -2284,9 +2278,6 @@ void Mission::Impl::BuildTiles(Screen& screen, const std::vector<int>& members,
 
     screen.tiles.resize(members.size());
 
-    const double snapshotsStarted = NowMs();
-    int snapshots = 0, skipped = 0;
-
     for (size_t slot : order) {
         const mission::Placement& place = result.tiles[slot];
         Tile& tile = screen.tiles[slot];
@@ -2353,21 +2344,9 @@ void Mission::Impl::BuildTiles(Screen& screen, const std::vector<int>& members,
                              tile.sourceRect.bottom - tile.sourceRect.top };
 
         if (!AttachLive(screen, tile, item.hwnd, place.w, place.h, fallback)) {
-            // Snapshots run on the thread that owes a frame: a fifty
-            // millisecond ping plus a full-size readback each. So the tier gets
-            // a budget and everything past it becomes a card, because a late
-            // window is worse than a plain one.
-            Bitmap content;
-            if (thumbnail::Current() != thumbnail::Tier::IconOnly &&
-                NowMs() - snapshotsStarted < kSnapshotBudgetMs) {
-                content = thumbnail::Snapshot(item.hwnd, static_cast<int>(place.w),
-                                              static_cast<int>(place.h));
-                ++snapshots;
-            } else if (thumbnail::Current() != thumbnail::Tier::IconOnly) {
-                ++skipped;
-            }
-
-            AttachCard(screen, tile, item, place.w, place.h, std::move(content));
+            // Show an interactive card immediately. PrintWindow may block
+            // indefinitely even after its target answers the initial ping.
+            AttachCard(screen, tile, item, place.w, place.h, Bitmap{});
         }
 
         // One badge and one name per pile, under the front window. The chrome
@@ -2381,9 +2360,6 @@ void Mission::Impl::BuildTiles(Screen& screen, const std::vector<int>& members,
         }
     }
 
-    if (skipped > 0)
-        MACTAB_WARN("mission: %d snapshot(s) in %.0f ms, %d window(s) fell back to cards",
-                    snapshots, NowMs() - snapshotsStarted, skipped);
 }
 
 // The hover outline, drawn for the window it is actually going round.
@@ -2614,7 +2590,7 @@ int Mission::Impl::Neighbour(const Screen& screen, int from, int dx, int dy) con
 // two documents apart.
 void Mission::Impl::SharpenTiles() {
     if (!visible || closing) return;
-    if (!config::Current().missionSharpPreviews) return;
+    if (thumbnail::Current() == thumbnail::Tier::IconOnly) return;
     if (sharpInFlight) return;
 
     // Which windows want one. Nothing is captured here except handles and
@@ -2625,8 +2601,9 @@ void Mission::Impl::SharpenTiles() {
         Screen& screen = screens[s];
         for (size_t t = 0; t < screen.tiles.size(); ++t) {
             const Tile& tile = screen.tiles[t];
-            if (tile.sharpened || !tile.live) continue;
-            if (tile.reduction <= kSharpRatio) continue;
+            if (tile.sharpened) continue;
+            if (tile.live && (!config::Current().missionSharpPreviews ||
+                              tile.reduction <= kSharpRatio)) continue;
             if (tile.item < 0 || tile.item >= static_cast<int>(items.size())) continue;
 
             const float w = static_cast<float>(tile.screenRect.right - tile.screenRect.left);
@@ -2694,6 +2671,7 @@ void Mission::Impl::ApplySharpened(const SharpBatch& batch) {
     if (batch.epoch != tileEpoch) {
         MACTAB_DIAG("mission: %zu sharpened preview(s) arrived for an arrangement "
                     "that is gone", batch.results.size());
+        ScheduleSharpen();
         return;
     }
 
@@ -2710,7 +2688,7 @@ void Mission::Impl::ApplySharpened(const SharpBatch& batch) {
         if (result.tile >= screen.tiles.size()) continue;
 
         Tile& tile = screen.tiles[result.tile];
-        if (tile.sharpened || !tile.live) continue;
+        if (tile.sharpened) continue;
         if (tile.item < 0 || tile.item >= static_cast<int>(items.size())) continue;
         if (items[static_cast<size_t>(tile.item)].hwnd != result.window) continue;
 
@@ -2752,6 +2730,15 @@ void Mission::Impl::ApplySharpened(const SharpBatch& batch) {
         auto brush = compositor.CreateSurfaceBrush(surface);
         brush.Stretch(WUC::CompositionStretch::Fill);
 
+        if (!tile.live) {
+            // Reuse the card visual so its position in the pile is unchanged.
+            tile.content.Brush(brush);
+            tile.contentSurface = surface;
+            tile.sharpened = true;
+            ++done;
+            continue;
+        }
+
         auto still = compositor.CreateSpriteVisual();
         still.Brush(brush);
         still.Size({ w, h });
@@ -2785,9 +2772,14 @@ void Mission::Impl::ApplySharpened(const SharpBatch& batch) {
 }
 
 void Mission::Impl::ScheduleSharpen() {
-    if (screens.empty()) return;
-    ::SetTimer(screens.front().hwnd, kSharpenTimerId,
-               config::Current().missionRevealMs + 40, nullptr);
+    if (screens.empty() || thumbnail::Current() == thumbnail::Tier::IconOnly) return;
+    UINT delay = config::Current().missionRevealMs + 40;
+    for (const Screen& screen : screens) {
+        for (const Tile& tile : screen.tiles) {
+            if (!tile.live && !tile.sharpened) delay = 1;
+        }
+    }
+    ::SetTimer(screens.front().hwnd, kSharpenTimerId, delay, nullptr);
 }
 
 void Mission::Impl::BuildForDesktop(int desktop, int slide) {
@@ -3031,6 +3023,7 @@ void Mission::Impl::CollapsePile(Screen& screen) {
     // Nothing here knows the collapsed geometry any more, and reconstructing it
     // by hand would be a second copy of the arrangement.
     BuildForDesktop(browsed, 0);
+    ScheduleSharpen();
 
     for (Screen& other : screens) {
         for (Tile& tile : other.tiles) {
